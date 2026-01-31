@@ -1,0 +1,1709 @@
+import pygame
+import sys
+import math
+import random
+from datetime import datetime
+import sqlite3
+from dataclasses import dataclass
+from typing import List, Tuple, Optional, Dict
+
+# Инициализация Pygame
+pygame.init()
+
+# Константы в алхимическом стиле
+SCREEN_WIDTH = 1024
+SCREEN_HEIGHT = 768
+FPS = 60
+PLAYER_SPEED = 3.0
+ENEMY_SPEED = 1.5
+BOSS_SPEED = 0.8
+PROJECTILE_SPEED = 6.0
+ATTACK_COOLDOWN = 150
+BOSS_WAVE_INTERVAL = 3
+BASE_DAMAGE = 50  # Увеличен базовый урон
+
+# Алхимическая цветовая палитра
+COLOR_BG = (18, 12, 28)  # Глубокий фиолетово-черный
+COLOR_GLOW = (180, 140, 240)  # Свечение эликсиров
+COLOR_PLAYER = (80, 200, 120)  # Изумрудный (жизнь)
+COLOR_PLAYER_HP = (0, 200, 80)  # Зеленый эликсир
+COLOR_ENEMY = (210, 60, 60)  # Кроваво-красный
+COLOR_ENEMY_FAST = (255, 150, 60)  # Огненный оранжевый
+COLOR_ENEMY_TANK = (70, 70, 200)  # Синий металл
+COLOR_BOSS = (180, 0, 180)  # Фиолетовый кристалл
+COLOR_BOSS_HP_BG = (60, 60, 80)  # Темный металл
+COLOR_BOSS_HP_FILL = (0, 255, 150)  # Светящийся зеленый
+COLOR_BULLET = (255, 230, 120)  # Золотой свет
+COLOR_UPGRADE = (255, 215, 0)  # Золото алхимиков
+COLOR_TEXT = (230, 230, 200)  # Пергамент
+COLOR_TEXT_GLOW = (180, 240, 180)  # Свечение текста
+COLOR_MENU_BG = (30, 20, 40, 200)  # Полупрозрачный фон меню
+COLOR_BUTTON = (60, 40, 80)  # Кнопки меню
+COLOR_BUTTON_HOVER = (90, 60, 110)  # Кнопки при наведении
+COLOR_GREEN = (50, 200, 100)  # Зеленый для кнопки "Начать"
+COLOR_BLUE = (70, 130, 200)  # Синий для кнопки "Рекорды"
+COLOR_RED = (200, 70, 70)  # Красный для кнопки "Выход"
+COLOR_PURPLE = (150, 70, 200)  # Фиолетовый для дополнительных кнопок
+COLOR_HEAL = (100, 255, 150)  # Цвет лечения
+COLOR_SHOP = (255, 200, 50)  # Цвет магазина
+COLOR_WEAPON = (180, 100, 220)  # Цвет оружия
+
+# Типы оружия
+WEAPON_TYPES = {
+    "basic": {
+        "name": "Огненные Сферы",
+        "damage_mult": 1.0,
+        "speed_mult": 1.0,
+        "projectile_count": 1,
+        "spread": 0,
+        "cost": 0,
+        "color": (255, 100, 100),
+        "description": "Базовые магические снаряды"
+    },
+    "split": {
+        "name": "Расщепляющий Луч",
+        "damage_mult": 0.8,
+        "speed_mult": 1.2,
+        "projectile_count": 3,
+        "spread": 0.3,
+        "cost": 200,
+        "color": (100, 200, 255),
+        "description": "3 снаряда с рассеиванием"
+    },
+    "explosive": {
+        "name": "Взрывные Ядра",
+        "damage_mult": 1.5,
+        "speed_mult": 0.8,
+        "projectile_count": 1,
+        "spread": 0,
+        "cost": 350,
+        "color": (255, 150, 50),
+        "description": "Мощные взрывные снаряды"
+    },
+    "homing": {
+        "name": "Самонаводящиеся",
+        "damage_mult": 0.7,
+        "speed_mult": 1.0,
+        "projectile_count": 2,
+        "spread": 0.1,
+        "cost": 500,
+        "color": (150, 255, 150),
+        "description": "Снаряды преследуют цель"
+    },
+    "lightning": {
+        "name": "Цепная Молния",
+        "damage_mult": 0.6,
+        "speed_mult": 1.5,
+        "projectile_count": 1,
+        "spread": 0,
+        "cost": 700,
+        "color": (200, 150, 255),
+        "description": "Перескакивает между врагами"
+    }
+}
+
+
+@dataclass
+class Enemy:
+    x: float
+    y: float
+    enemy_type: str  # "normal", "fast", "tank"
+    health: int
+    max_health: int
+
+    @property
+    def color(self):
+        colors = {"normal": COLOR_ENEMY, "fast": COLOR_ENEMY_FAST, "tank": COLOR_ENEMY_TANK}
+        return colors[self.enemy_type]
+
+    @property
+    def size(self):
+        sizes = {"normal": 24, "fast": 20, "tank": 32}
+        return sizes[self.enemy_type]
+
+    @property
+    def speed(self):
+        speeds = {"normal": ENEMY_SPEED, "fast": ENEMY_SPEED * 1.7, "tank": ENEMY_SPEED * 0.9}
+        return speeds[self.enemy_type]
+
+    @property
+    def points(self):
+        points = {"normal": 15, "fast": 20, "tank": 40}  # Увеличены очки
+        return points[self.enemy_type]
+
+    @property
+    def name(self):
+        names = {"normal": "Страж", "fast": "Фурия", "tank": "Голем"}
+        return names[self.enemy_type]
+
+    @property
+    def drop_chance(self):
+        """Шанс выпадения предметов"""
+        chances = {"normal": 0.3, "fast": 0.4, "tank": 0.6}  # 30%, 40%, 60%
+        return chances[self.enemy_type]
+
+
+@dataclass
+class Boss:
+    x: float
+    y: float
+    health: int
+    max_health: int
+    boss_type: int  # 0-3
+    attack_timer: int = 0
+    attack_cooldown: int = 90
+
+    @property
+    def color(self):
+        colors = [
+            (200, 100, 50),  # Огненный
+            (100, 200, 255),  # Ледяной
+            (150, 50, 200),  # Магический
+            (50, 200, 150)  # Ядовитый
+        ]
+        return colors[self.boss_type]
+
+    @property
+    def size(self):
+        return 70
+
+    @property
+    def speed(self):
+        return BOSS_SPEED
+
+    @property
+    def points(self):
+        return 500  # Увеличены очки за босса
+
+    @property
+    def drop_item(self):
+        items = ["speed", "damage", "health", "critical"]
+        return items[self.boss_type]
+
+    @property
+    def name(self):
+        names = ["Aurum Lumen", "Caelum Iratus", "Sublimis Ferro", "Vesperis Crypta"]
+        return names[self.boss_type]
+
+    @property
+    def description(self):
+        descs = [
+            "Огненный Титан - испепеляет всё на пути",
+            "Ледяной Колосс - замораживает пространство",
+            "Магический Голем - манипулирует энергией",
+            "Ядовитый Левиафан - отравляет окружение"
+        ]
+        return descs[self.boss_type]
+
+
+@dataclass
+class DropItem:
+    x: float
+    y: float
+    item_type: str  # "health", "speed", "damage", "critical", "essence"
+    lifetime: int = 450
+
+    @property
+    def name(self):
+        names = {
+            "health": "Эликсир Жизни",
+            "speed": "Песок Времени",
+            "damage": "Порох Дракона",
+            "critical": "Глаз Хаоса",
+            "essence": "Магическая Эссенция"
+        }
+        return names[self.item_type]
+
+    @property
+    def description(self):
+        descs = {
+            "health": "Восстанавливает 30 HP",
+            "speed": "+15% скорости атаки",
+            "damage": "+20% урона",
+            "critical": "+5% шанс крита",
+            "essence": "+50 эссенции"
+        }
+        return descs[self.item_type]
+
+    @property
+    def color(self):
+        colors = {
+            "health": COLOR_HEAL,
+            "speed": (255, 230, 120),  # Золотой
+            "damage": (255, 100, 100),  # Красный
+            "critical": (200, 100, 255),  # Фиолетовый
+            "essence": COLOR_UPGRADE  # Золотой
+        }
+        return colors[self.item_type]
+
+    @property
+    def symbol(self):
+        symbols = {
+            "health": "❤",
+            "speed": "⚡",
+            "damage": "⚔",
+            "critical": "☠",
+            "essence": "★"
+        }
+        return symbols[self.item_type]
+
+
+@dataclass
+class Projectile:
+    x: float
+    y: float
+    angle: float
+    damage: int = BASE_DAMAGE
+    is_boss_projectile: bool = False
+    is_critical: bool = False
+    weapon_type: str = "basic"
+    homing_target: Optional['Enemy'] = None
+    chain_targets: List['Enemy'] = None
+
+    def __post_init__(self):
+        if self.chain_targets is None:
+            self.chain_targets = []
+
+
+class PlayerUpgrades:
+    """Система улучшений и оружия"""
+
+    def __init__(self):
+        self.speed_level = 1
+        self.damage_level = 1
+        self.health_level = 1
+        self.critical_level = 0
+        self.speed_multiplier = 1.0
+        self.damage_multiplier = 1.0
+        self.critical_chance = 0.0
+        self.current_weapon = "basic"
+        self.unlocked_weapons = ["basic"]  # Начальное оружие
+        self.weapon_levels = {"basic": 1}  # Уровни оружия
+
+    def apply_upgrade(self, item_type: str):
+        upgrade_text = ""
+
+        if item_type == "speed":
+            self.speed_level += 1
+            self.speed_multiplier = 1.0 + (self.speed_level - 1) * 0.15
+            upgrade_text = f"Песок Времени: Скорость +15% (Ур.{self.speed_level})"
+
+        elif item_type == "damage":
+            self.damage_level += 1
+            self.damage_multiplier = 1.0 + (self.damage_level - 1) * 0.2
+            upgrade_text = f"Порох Дракона: Урон +20% (Ур.{self.damage_level})"
+
+        elif item_type == "health":
+            self.health_level += 1
+            upgrade_text = f"Эликсир Жизни: Здоровье +30 (Ур.{self.health_level})"
+
+        elif item_type == "critical":
+            self.critical_level += 1
+            self.critical_chance = min(0.4, self.critical_level * 0.05)  # Макс 40%
+            upgrade_text = f"Глаз Хаоса: Крит. шанс +5% (Ур.{self.critical_level})"
+
+        return upgrade_text
+
+    def unlock_weapon(self, weapon_type: str):
+        if weapon_type not in self.unlocked_weapons:
+            self.unlocked_weapons.append(weapon_type)
+            self.weapon_levels[weapon_type] = 1
+            return True
+        return False
+
+    def upgrade_weapon(self, weapon_type: str):
+        if weapon_type in self.weapon_levels:
+            self.weapon_levels[weapon_type] += 1
+            return True
+        return False
+
+    def check_critical(self):
+        return random.random() < self.critical_chance
+
+    def get_weapon_stats(self, weapon_type: str):
+        weapon = WEAPON_TYPES[weapon_type].copy()
+        weapon["level"] = self.weapon_levels.get(weapon_type, 1)
+        weapon["damage_mult"] *= (1 + (weapon["level"] - 1) * 0.1)  # +10% за уровень
+        return weapon
+
+    def get_stats(self):
+        return {
+            "speed": f"⚡ {self.speed_level} ур. (x{self.speed_multiplier:.1f})",
+            "damage": f"⚔ {self.damage_level} ур. (x{self.damage_multiplier:.1f})",
+            "health": f"❤ {self.health_level} ур.",
+            "critical": f"☠ {self.critical_level} ур. ({self.critical_chance * 100:.0f}%)",
+            "weapon": f"🗡 {WEAPON_TYPES[self.current_weapon]['name']} (Ур.{self.weapon_levels.get(self.current_weapon, 1)})"
+        }
+
+
+class Merchant:
+    """Торговец появляется перед боем с боссом"""
+
+    def __init__(self):
+        self.active = False
+        self.items = []
+        self.generate_items()
+
+    def generate_items(self):
+        """Генерация случайных товаров"""
+        self.items = []
+
+        # Всегда доступно лечение
+        self.items.append({
+            "type": "heal",
+            "name": "Большой Эликсир",
+            "description": "Восстанавливает 50 HP",
+            "cost": 100,
+            "effect": "health"
+        })
+
+        # Случайное оружие
+        available_weapons = [w for w in WEAPON_TYPES.keys() if w != "basic"]
+        if available_weapons:
+            weapon = random.choice(available_weapons)
+            self.items.append({
+                "type": "weapon",
+                "name": WEAPON_TYPES[weapon]["name"],
+                "description": WEAPON_TYPES[weapon]["description"],
+                "cost": WEAPON_TYPES[weapon]["cost"],
+                "effect": weapon
+            })
+
+        # Случайные улучшения (2 штуки)
+        upgrades = ["speed", "damage", "critical"]
+        for _ in range(2):
+            upgrade = random.choice(upgrades)
+            names = {"speed": "Флакон Скорости", "damage": "Свиток Мощи", "critical": "Тотем Удачи"}
+            descs = {"speed": "+20% скорости атаки", "damage": "+25% урона", "critical": "+10% шанс крита"}
+            costs = {"speed": 150, "damage": 200, "critical": 250}
+
+            self.items.append({
+                "type": "upgrade",
+                "name": names[upgrade],
+                "description": descs[upgrade],
+                "cost": costs[upgrade],
+                "effect": upgrade
+            })
+
+    def draw(self, screen, font, small_font, player_money):
+        """Отрисовка магазина"""
+        if not self.active:
+            return
+
+        # Полупрозрачный фон
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 200))
+        screen.blit(overlay, (0, 0))
+
+        # Заголовок
+        title = font.render("ЛАВКА МИСТЕРИУМА", True, COLOR_SHOP)
+        screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 50))
+
+        # Информация о деньгах
+        money_text = font.render(f"Ваша эссенция: {player_money}", True, COLOR_UPGRADE)
+        screen.blit(money_text, (SCREEN_WIDTH // 2 - money_text.get_width() // 2, 100))
+
+        # Товары
+        for i, item in enumerate(self.items):
+            y_pos = 180 + i * 120
+
+            # Фон товара
+            item_rect = pygame.Rect(SCREEN_WIDTH // 2 - 300, y_pos, 600, 100)
+            pygame.draw.rect(screen, COLOR_BUTTON, item_rect, border_radius=10)
+            pygame.draw.rect(screen, COLOR_SHOP, item_rect, 3, border_radius=10)
+
+            # Название и описание
+            name_text = font.render(item["name"], True, COLOR_TEXT)
+            desc_text = small_font.render(item["description"], True, COLOR_TEXT_GLOW)
+            cost_text = font.render(f"Цена: {item['cost']}", True, COLOR_UPGRADE)
+
+            screen.blit(name_text, (SCREEN_WIDTH // 2 - 280, y_pos + 15))
+            screen.blit(desc_text, (SCREEN_WIDTH // 2 - 280, y_pos + 50))
+            screen.blit(cost_text, (SCREEN_WIDTH // 2 + 180, y_pos + 35))
+
+            # Кнопка покупки
+            buy_rect = pygame.Rect(SCREEN_WIDTH // 2 + 200, y_pos + 60, 80, 30)
+            can_afford = player_money >= item["cost"]
+            buy_color = COLOR_GREEN if can_afford else COLOR_RED
+
+            pygame.draw.rect(screen, buy_color, buy_rect, border_radius=5)
+            pygame.draw.rect(screen, COLOR_TEXT, buy_rect, 2, border_radius=5)
+
+            buy_text = small_font.render("Купить", True, COLOR_TEXT)
+            screen.blit(buy_text, (buy_rect.x + 20, buy_rect.y + 8))
+
+            item["rect"] = item_rect
+            item["buy_rect"] = buy_rect
+
+        # Кнопка "Продолжить"
+        continue_rect = pygame.Rect(SCREEN_WIDTH // 2 - 100, 650, 200, 50)
+        pygame.draw.rect(screen, COLOR_BUTTON, continue_rect, border_radius=8)
+        pygame.draw.rect(screen, COLOR_BLUE, continue_rect, 3, border_radius=8)
+
+        continue_text = font.render("НАЧАТЬ БОЙ", True, COLOR_TEXT)
+        screen.blit(continue_text, (SCREEN_WIDTH // 2 - continue_text.get_width() // 2, 660))
+
+        return continue_rect
+
+
+class Game:
+    def __init__(self):
+        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        pygame.display.set_caption("Alchemical Survivors - Торговец и Оружие")
+        self.clock = pygame.time.Clock()
+
+        # Шрифты
+        self.title_font = pygame.font.Font(None, 72)
+        self.font = pygame.font.Font(None, 32)
+        self.small_font = pygame.font.Font(None, 24)
+        self.hud_font = pygame.font.Font(None, 28)
+
+        # Инициализация систем
+        self.init_database()
+        self.upgrades = PlayerUpgrades()
+        self.merchant = Merchant()
+
+        # Состояние игры
+        self.game_state = "menu"  # menu, playing, shop, game_over, leaderboard
+        self.score = 0
+        self.player_x = SCREEN_WIDTH // 2
+        self.player_y = SCREEN_HEIGHT // 2
+        self.player_health = 100
+        self.player_max_health = 100
+        self.enemies: List[Enemy] = []
+        self.boss: Optional[Boss] = None
+        self.drop_items: List[DropItem] = []
+        self.projectiles: List[Projectile] = []
+        self.attack_timer = 0
+        self.wave = 1
+        self.enemies_killed = 0
+        self.boss_defeated = 0
+        self.total_damage = 0
+
+        # Визуальные эффекты
+        self.particles: List[Tuple[float, float, Tuple[int, int, int], float, float, int]] = []
+        self.floating_texts: List[Tuple[str, float, float, int, Tuple[int, int, int]]] = []
+        self.screen_shake = 0
+        self.glow_effect = 0
+
+        # Сообщения и UI
+        self.message_text = ""
+        self.message_timer = 0
+        self.message_duration = 120
+
+        # Ввод имени
+        self.player_name = "Алхимик"
+        self.input_active = False
+
+        # Тайминги
+        self.wave_start_time = 0
+        self.boss_spawn_time = 0
+
+        # Анимации
+        self.menu_glow = 0
+        self.pulse = 0
+
+        # Управление магазином
+        self.shop_key_pressed = False
+
+    def init_database(self):
+        """Инициализация алхимического архива (БД)"""
+        self.conn = sqlite3.connect('alchemical_records.db')
+        self.cursor = self.conn.cursor()
+
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS archives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alchemist_name TEXT NOT NULL,
+                essence_collected INTEGER NOT NULL,
+                creatures_defeated INTEGER NOT NULL,
+                titans_slain INTEGER NOT NULL,
+                arcana_mastered INTEGER NOT NULL,
+                weapons_unlocked INTEGER NOT NULL,
+                highest_wave INTEGER NOT NULL,
+                record_date TEXT NOT NULL
+            )
+        ''')
+        self.conn.commit()
+
+    def save_record(self):
+        """Сохранение достижений в архив"""
+        if self.player_name.strip():
+            date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            arcana = sum([
+                self.upgrades.speed_level,
+                self.upgrades.damage_level,
+                self.upgrades.health_level,
+                self.upgrades.critical_level
+            ])
+
+            self.cursor.execute('''
+                INSERT INTO archives 
+                (alchemist_name, essence_collected, creatures_defeated, 
+                 titans_slain, arcana_mastered, weapons_unlocked, highest_wave, record_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (self.player_name, self.score, self.enemies_killed,
+                  self.boss_defeated, arcana, len(self.upgrades.unlocked_weapons),
+                  self.wave, date))
+            self.conn.commit()
+
+    def get_top_records(self, limit=10):
+        """Получение величайших достижений"""
+        self.cursor.execute('''
+            SELECT alchemist_name, essence_collected, creatures_defeated, 
+                   titans_slain, arcana_mastered, weapons_unlocked, highest_wave, record_date 
+            FROM archives 
+            ORDER BY essence_collected DESC 
+            LIMIT ?
+        ''', (limit,))
+        return self.cursor.fetchall()
+
+    def create_particles(self, x: float, y: float, color: Tuple[int, int, int],
+                         count: int = 10, size: int = 2, speed: float = 2.0):
+        """Создание частиц магии"""
+        for _ in range(count):
+            angle = random.uniform(0, math.pi * 2)
+            particle_speed = random.uniform(speed * 0.5, speed * 1.5)
+            lifetime = random.randint(30, 90)
+            self.particles.append((x, y, color, angle, particle_speed, lifetime))
+
+    def create_floating_text(self, text: str, x: float, y: float, color: Tuple[int, int, int]):
+        """Создание всплывающего текста"""
+        self.floating_texts.append((text, x, y, 90, color))
+
+    def spawn_drop_item(self, x: float, y: float, enemy_type: str):
+        """Создание выпавшего предмета"""
+        # Шансы выпадения
+        drop_roll = random.random()
+
+        if enemy_type == "tank":
+            # У големов больше шанс на улучшения
+            if drop_roll < 0.4:  # 40% хилка
+                item_type = "health"
+            elif drop_roll < 0.6:  # 20% улучшение
+                item_type = random.choice(["speed", "damage", "critical"])
+            elif drop_roll < 0.8:  # 20% эссенция
+                item_type = "essence"
+            else:  # 20% ничего
+                return
+        else:
+            # У обычных врагов
+            if drop_roll < 0.3:  # 30% хилка
+                item_type = "health"
+            elif drop_roll < 0.35:  # 5% улучшение (редко)
+                item_type = random.choice(["speed", "damage", "critical"])
+            elif drop_roll < 0.45:  # 10% эссенция
+                item_type = "essence"
+            else:  # 55% ничего
+                return
+
+        self.drop_items.append(DropItem(x=x, y=y, item_type=item_type))
+        if item_type == "essence":
+            self.create_particles(x, y, COLOR_UPGRADE, 10, 3, 1.5)
+        else:
+            self.create_particles(x, y, self.drop_items[-1].color, 8, 3, 1.5)
+
+    def update_particles(self):
+        """Обновление системы частиц"""
+        for i in range(len(self.particles) - 1, -1, -1):
+            x, y, color, angle, speed, lifetime = self.particles[i]
+            x += math.cos(angle) * speed
+            y += math.sin(angle) * speed
+            speed *= 0.95
+            lifetime -= 1
+
+            if lifetime <= 0 or speed < 0.1:
+                self.particles.pop(i)
+            else:
+                self.particles[i] = (x, y, color, angle, speed, lifetime)
+
+    def update_floating_texts(self):
+        """Обновление всплывающих текстов"""
+        for i in range(len(self.floating_texts) - 1, -1, -1):
+            text, x, y, lifetime, color = self.floating_texts[i]
+            y -= 0.5
+            lifetime -= 1
+
+            if lifetime <= 0:
+                self.floating_texts.pop(i)
+            else:
+                self.floating_texts[i] = (text, x, y, lifetime, color)
+
+    def show_message(self, text: str, color: Tuple[int, int, int] = COLOR_TEXT_GLOW):
+        """Показать важное сообщение"""
+        self.message_text = text
+        self.message_timer = self.message_duration
+        self.message_color = color
+
+    def spawn_enemy(self):
+        """Призвание существа из иного мира"""
+        side = random.randint(0, 3)
+        enemy_type = random.choices(["normal", "fast", "tank"], weights=[60, 25, 15])[0]
+
+        healths = {"normal": 60, "fast": 35, "tank": 180}  # Увеличен ХП
+
+        if side == 0:  # Сверху
+            x = random.randint(50, SCREEN_WIDTH - 50)
+            y = -30
+        elif side == 1:  # Справа
+            x = SCREEN_WIDTH + 30
+            y = random.randint(50, SCREEN_HEIGHT - 50)
+        elif side == 2:  # Снизу
+            x = random.randint(50, SCREEN_WIDTH - 50)
+            y = SCREEN_HEIGHT + 30
+        else:  # Слева
+            x = -30
+            y = random.randint(50, SCREEN_HEIGHT - 50)
+
+        self.enemies.append(Enemy(
+            x=x, y=y,
+            enemy_type=enemy_type,
+            health=healths[enemy_type],
+            max_health=healths[enemy_type]
+        ))
+
+        self.create_particles(x, y, self.enemies[-1].color, 8, 3, 1.5)
+
+    def spawn_boss(self):
+        """Призвание древнего титана"""
+        if self.boss is None and self.wave % BOSS_WAVE_INTERVAL == 0:
+            boss_type = random.randint(0, 3)
+            health = 800 + (self.wave // BOSS_WAVE_INTERVAL) * 300  # Увеличен ХП босса
+
+            self.boss = Boss(
+                x=SCREEN_WIDTH // 2,
+                y=-100,
+                health=health,
+                max_health=health,
+                boss_type=boss_type
+            )
+
+            self.boss_spawn_time = pygame.time.get_ticks()
+            self.show_message(f"ПРИЗВАН ДРЕВНИЙ ТИТАН: {self.boss.name}!", COLOR_BOSS)
+            self.screen_shake = 30
+            self.create_particles(SCREEN_WIDTH // 2, -50, self.boss.color, 30, 4, 3.0)
+
+    def spawn_wave(self, is_boss_wave: bool = False):
+        """Начало новой волны"""
+        self.wave_start_time = pygame.time.get_ticks()
+
+        if is_boss_wave:
+            # Волна с боссом
+            enemies_count = 3 + self.wave // 2
+            self.show_message(f"ВОЛНА {self.wave}: ИСПЫТАНИЕ ТИТАНА", (255, 100, 100))
+            # Открываем магазин перед боссом
+            self.merchant.active = True
+            self.merchant.generate_items()
+            self.game_state = "shop"
+        else:
+            # Обычная волна
+            enemies_count = 8 + self.wave * 2
+            self.show_message(f"ВОЛНА {self.wave}: НАШЕСТВИЕ ТВАРЕЙ", COLOR_ENEMY)
+
+        for _ in range(enemies_count):
+            self.spawn_enemy()
+
+        # Спавн босса (если нужно и не в режиме магазина)
+        if is_boss_wave and self.game_state != "shop":
+            self.spawn_boss()
+
+    def handle_input(self):
+        """Обработка ввода игрока"""
+        keys = pygame.key.get_pressed()
+
+        # Движение
+        if keys[pygame.K_w] and self.player_y > 30:
+            self.player_y -= PLAYER_SPEED
+        if keys[pygame.K_s] and self.player_y < SCREEN_HEIGHT - 30:
+            self.player_y += PLAYER_SPEED
+        if keys[pygame.K_a] and self.player_x > 30:
+            self.player_x -= PLAYER_SPEED
+        if keys[pygame.K_d] and self.player_x < SCREEN_WIDTH - 30:
+            self.player_x += PLAYER_SPEED
+
+        # Открытие магазина (T)
+        if keys[pygame.K_t] and not self.shop_key_pressed:
+            self.shop_key_pressed = True
+            if self.game_state == "playing" and self.wave % BOSS_WAVE_INTERVAL == 0 and not self.merchant.active:
+                self.merchant.active = True
+                self.game_state = "shop"
+        elif not keys[pygame.K_t]:
+            self.shop_key_pressed = False
+
+    def update_enemies(self):
+        """Обновление существ"""
+        for enemy in self.enemies[:]:
+            # Плавное движение к игроку
+            dx = self.player_x - enemy.x
+            dy = self.player_y - enemy.y
+            dist = math.sqrt(dx * dx + dy * dy)
+
+            if dist > 0:
+                enemy.x += (dx / dist) * enemy.speed
+                enemy.y += (dy / dist) * enemy.speed
+
+            # Столкновение с игроком
+            enemy_rect = pygame.Rect(enemy.x - enemy.size // 2, enemy.y - enemy.size // 2,
+                                     enemy.size, enemy.size)
+            player_rect = pygame.Rect(self.player_x - 20, self.player_y - 20, 40, 40)
+
+            if enemy_rect.colliderect(player_rect):
+                damage = 20 if enemy.enemy_type == "tank" else 10
+                self.player_health -= damage
+                self.create_floating_text(f"-{damage}", self.player_x, self.player_y, COLOR_ENEMY)
+                self.create_particles(enemy.x, enemy.y, enemy.color, 12, 3, 2.0)
+                self.enemies.remove(enemy)
+
+                if self.player_health <= 0:
+                    self.game_state = "game_over"
+
+    def update_boss(self):
+        """Обновление титана"""
+        if self.boss:
+            # Грозное движение
+            dx = self.player_x - self.boss.x
+            dy = self.player_y - self.boss.y
+            dist = math.sqrt(dx * dx + dy * dy)
+
+            if dist > 0:
+                self.boss.x += (dx / dist) * self.boss.speed
+                self.boss.y += (dy / dist) * self.boss.speed
+
+            # Атака титана
+            self.boss.attack_timer += 1
+            if self.boss.attack_timer >= self.boss.attack_cooldown:
+                self.boss_attack()
+                self.boss.attack_timer = 0
+
+            # Столкновение с игроком
+            boss_rect = pygame.Rect(self.boss.x - self.boss.size // 2,
+                                    self.boss.y - self.boss.size // 2,
+                                    self.boss.size, self.boss.size)
+            player_rect = pygame.Rect(self.player_x - 20, self.player_y - 20, 40, 40)
+
+            if boss_rect.colliderect(player_rect):
+                damage = 40
+                self.player_health -= damage
+                self.create_floating_text(f"-{damage}!", self.player_x, self.player_y, COLOR_BOSS)
+                self.create_particles(self.boss.x, self.boss.y, self.boss.color, 20, 4, 2.5)
+
+                if self.player_health <= 0:
+                    self.game_state = "game_over"
+
+    def boss_attack(self):
+        """Магическая атака титана"""
+        if not self.boss:
+            return
+
+        boss_type = self.boss.boss_type
+
+        if boss_type == 0:  # Огненный - круговой залп
+            for i in range(12):
+                angle = (math.pi * 2 / 12) * i
+                self.projectiles.append(Projectile(
+                    x=self.boss.x,
+                    y=self.boss.y,
+                    angle=angle,
+                    damage=50,
+                    is_boss_projectile=True
+                ))
+
+        elif boss_type == 1:  # Ледяной - веером в сторону игрока
+            dx = self.player_x - self.boss.x
+            dy = self.player_y - self.boss.y
+            base_angle = math.atan2(dy, dx)
+
+            for offset in [-0.4, -0.2, 0, 0.2, 0.4]:
+                angle = base_angle + offset
+                self.projectiles.append(Projectile(
+                    x=self.boss.x,
+                    y=self.boss.y,
+                    angle=angle,
+                    damage=40,
+                    is_boss_projectile=True
+                ))
+
+        elif boss_type == 2:  # Магический - спиральный залп
+            time = pygame.time.get_ticks() * 0.001
+            for i in range(8):
+                angle = (math.pi * 2 / 8) * i + math.sin(time) * 0.5
+                self.projectiles.append(Projectile(
+                    x=self.boss.x,
+                    y=self.boss.y,
+                    angle=angle,
+                    damage=35,
+                    is_boss_projectile=True
+                ))
+
+        elif boss_type == 3:  # Ядовитый - случайные снаряды
+            for i in range(10):
+                angle = random.uniform(0, math.pi * 2)
+                self.projectiles.append(Projectile(
+                    x=self.boss.x,
+                    y=self.boss.y,
+                    angle=angle,
+                    damage=25,
+                    is_boss_projectile=True
+                ))
+
+        self.create_particles(self.boss.x, self.boss.y, self.boss.color, 15, 4, 3.0)
+
+    def update_drop_items(self):
+        """Обновление выпавших предметов"""
+        for item in self.drop_items[:]:
+            item.lifetime -= 1
+
+            if item.lifetime <= 0:
+                self.create_particles(item.x, item.y, item.color, 10, 2, 1.5)
+                self.drop_items.remove(item)
+                continue
+
+            # Подбор предмета
+            item_rect = pygame.Rect(item.x - 20, item.y - 20, 40, 40)
+            player_rect = pygame.Rect(self.player_x - 20, self.player_y - 20, 40, 40)
+
+            if item_rect.colliderect(player_rect):
+                if item.item_type == "health":
+                    heal_amount = 30
+                    self.player_health = min(self.player_health + heal_amount, self.player_max_health)
+                    message = f"Эликсир Жизни: +{heal_amount} HP"
+                    self.create_floating_text(f"+{heal_amount}HP", item.x, item.y, COLOR_HEAL)
+
+                elif item.item_type == "essence":
+                    essence_amount = 50
+                    self.score += essence_amount
+                    message = f"Магическая Эссенция: +{essence_amount}"
+                    self.create_floating_text(f"+{essence_amount}", item.x, item.y, COLOR_UPGRADE)
+
+                else:  # Улучшение
+                    message = self.upgrades.apply_upgrade(item.item_type)
+                    self.create_floating_text(f"+{item.symbol}", item.x, item.y, item.color)
+
+                self.show_message(message, item.color)
+                self.create_particles(item.x, item.y, item.color, 25, 4, 2.5)
+                self.drop_items.remove(item)
+
+    def update_projectiles(self):
+        """Обновление магических снарядов"""
+        for projectile in self.projectiles[:]:
+            weapon_stats = self.upgrades.get_weapon_stats(projectile.weapon_type)
+            speed_mult = 0.7 if projectile.is_boss_projectile else weapon_stats["speed_mult"]
+
+            # Особое поведение для самонаводящихся
+            if projectile.weapon_type == "homing" and not projectile.is_boss_projectile:
+                if projectile.homing_target is None or not projectile.homing_target.health > 0:
+                    # Ищем новую цель
+                    closest_enemy = None
+                    closest_dist = 100  # Максимальная дистанция преследования
+                    for enemy in self.enemies:
+                        dist = math.hypot(enemy.x - projectile.x, enemy.y - projectile.y)
+                        if dist < closest_dist:
+                            closest_dist = dist
+                            closest_enemy = enemy
+
+                    if closest_enemy:
+                        projectile.homing_target = closest_enemy
+
+                if projectile.homing_target:
+                    # Плавное наведение
+                    dx = projectile.homing_target.x - projectile.x
+                    dy = projectile.homing_target.y - projectile.y
+                    target_angle = math.atan2(dy, dx)
+                    # Медленный поворот
+                    angle_diff = target_angle - projectile.angle
+                    while angle_diff > math.pi:
+                        angle_diff -= 2 * math.pi
+                    while angle_diff < -math.pi:
+                        angle_diff += 2 * math.pi
+
+                    projectile.angle += angle_diff * 0.1
+            elif projectile.weapon_type == "lightning" and len(projectile.chain_targets) > 0:
+                # Цепная молния перескакивает между целями
+                pass
+
+            projectile.x += math.cos(projectile.angle) * PROJECTILE_SPEED * speed_mult
+            projectile.y += math.sin(projectile.angle) * PROJECTILE_SPEED * speed_mult
+
+            # Удаление за экраном
+            if (projectile.x < -100 or projectile.x > SCREEN_WIDTH + 100 or
+                    projectile.y < -100 or projectile.y > SCREEN_HEIGHT + 100):
+                self.projectiles.remove(projectile)
+                continue
+
+            # Снаряды игрока
+            if not projectile.is_boss_projectile:
+                hit_enemies = []
+
+                for enemy in self.enemies[:]:
+                    enemy_rect = pygame.Rect(enemy.x - enemy.size // 2, enemy.y - enemy.size // 2,
+                                             enemy.size, enemy.size)
+
+                    if enemy_rect.collidepoint(projectile.x, projectile.y):
+                        hit_enemies.append(enemy)
+
+                # Обработка попаданий
+                for enemy in hit_enemies:
+                    base_damage = projectile.damage * self.upgrades.damage_multiplier * weapon_stats["damage_mult"]
+                    is_critical = self.upgrades.check_critical()
+                    damage = int(base_damage * (1.5 if is_critical else 1.0))
+
+                    enemy.health -= damage
+                    self.total_damage += damage
+
+                    # Эффект попадания
+                    hit_color = COLOR_GLOW if is_critical else weapon_stats["color"]
+                    self.create_particles(projectile.x, projectile.y, hit_color, 8, 3, 1.5)
+
+                    if is_critical:
+                        self.create_floating_text(f"КРИТ! {damage}", enemy.x, enemy.y, COLOR_GLOW)
+
+                    if enemy.health <= 0:
+                        self.score += enemy.points * (2 if is_critical else 1)
+                        self.enemies_killed += 1
+                        self.create_particles(enemy.x, enemy.y, enemy.color, 20, 4, 2.0)
+                        self.create_floating_text(f"+{enemy.points}", enemy.x, enemy.y - 20, COLOR_UPGRADE)
+
+                        # Выпадение предметов
+                        if random.random() < enemy.drop_chance:
+                            self.spawn_drop_item(enemy.x, enemy.y, enemy.enemy_type)
+
+                        self.enemies.remove(enemy)
+
+                    # Цепная молния
+                    if projectile.weapon_type == "lightning":
+                        projectile.chain_targets.append(enemy)
+                        if len(projectile.chain_targets) >= 3:  # Макс 3 перескока
+                            if projectile in self.projectiles:
+                                self.projectiles.remove(projectile)
+                            break
+
+                # Попадание в босса
+                if self.boss and projectile not in hit_enemies:
+                    boss_rect = pygame.Rect(self.boss.x - self.boss.size // 2,
+                                            self.boss.y - self.boss.size // 2,
+                                            self.boss.size, self.boss.size)
+
+                    if boss_rect.collidepoint(projectile.x, projectile.y):
+                        base_damage = projectile.damage * self.upgrades.damage_multiplier * weapon_stats["damage_mult"]
+                        is_critical = self.upgrades.check_critical()
+                        damage = int(base_damage * (1.5 if is_critical else 1.0))
+
+                        self.boss.health -= damage
+                        self.total_damage += damage
+
+                        hit_color = COLOR_GLOW if is_critical else self.boss.color
+                        self.create_particles(projectile.x, projectile.y, hit_color, 12, 4, 2.0)
+
+                        if is_critical:
+                            self.create_floating_text(f"КРИТ! {damage}", self.boss.x, self.boss.y, COLOR_GLOW)
+
+                        if self.boss.health <= 0:
+                            self.score += self.boss.points
+                            self.boss_defeated += 1
+                            self.create_particles(self.boss.x, self.boss.y, COLOR_UPGRADE, 40, 5, 3.0)
+                            # Босс всегда выдает улучшение
+                            self.drop_items.append(DropItem(
+                                x=self.boss.x, y=self.boss.y,
+                                item_type=self.boss.drop_item
+                            ))
+                            self.show_message(f"ТИТАН ПОВЕРЖЕН! +{self.boss.points} эссенции", COLOR_UPGRADE)
+                            self.boss = None
+                            self.screen_shake = 25
+
+                        if projectile in self.projectiles:
+                            self.projectiles.remove(projectile)
+
+                # Удаление снаряда после попадания (если не цепная молния)
+                if hit_enemies and projectile.weapon_type != "lightning":
+                    if projectile in self.projectiles:
+                        self.projectiles.remove(projectile)
+
+            else:  # Снаряды босса
+                player_rect = pygame.Rect(self.player_x - 20, self.player_y - 20, 40, 40)
+
+                if player_rect.collidepoint(projectile.x, projectile.y):
+                    self.player_health -= projectile.damage
+                    self.create_particles(projectile.x, projectile.y, COLOR_ENEMY, 15, 3, 2.0)
+                    self.create_floating_text(f"-{projectile.damage}", self.player_x, self.player_y, COLOR_ENEMY)
+
+                    if self.player_health <= 0:
+                        self.game_state = "game_over"
+
+                    if projectile in self.projectiles:
+                        self.projectiles.remove(projectile)
+
+    def auto_attack(self):
+        """Автоматическая магическая атака"""
+        cooldown = ATTACK_COOLDOWN / self.upgrades.speed_multiplier
+
+        if self.attack_timer <= 0:
+            targets = []
+
+            # Поиск целей
+            for enemy in self.enemies:
+                dist = math.hypot(enemy.x - self.player_x, enemy.y - self.player_y)
+                if dist < 500:  # Ограничение дальности
+                    targets.append((enemy, dist))
+
+            if self.boss:
+                dist = math.hypot(self.boss.x - self.player_x, self.boss.y - self.player_y)
+                if dist < 500:
+                    targets.append((self.boss, dist))
+
+            if targets:
+                # Сортировка по расстоянию
+                targets.sort(key=lambda x: x[1])
+                main_target = targets[0][0]
+
+                # Получение статистики оружия
+                weapon_stats = self.upgrades.get_weapon_stats(self.upgrades.current_weapon)
+                is_critical = self.upgrades.check_critical()
+                base_damage = BASE_DAMAGE * self.upgrades.damage_multiplier * weapon_stats["damage_mult"]
+                damage = int(base_damage * (1.5 if is_critical else 1.0))
+
+                # Создание снарядов в зависимости от оружия
+                for i in range(weapon_stats["projectile_count"]):
+                    dx = main_target.x - self.player_x
+                    dy = main_target.y - self.player_y
+                    base_angle = math.atan2(dy, dx)
+
+                    # Добавляем разброс
+                    spread = weapon_stats["spread"]
+                    angle_offset = random.uniform(-spread, spread) if spread > 0 else 0
+
+                    # Для расщепляющего луча
+                    if weapon_stats["projectile_count"] > 1:
+                        angle_offset = (i - (weapon_stats["projectile_count"] - 1) / 2) * spread
+
+                    angle = base_angle + angle_offset
+
+                    projectile = Projectile(
+                        x=self.player_x,
+                        y=self.player_y,
+                        angle=angle,
+                        damage=damage,
+                        is_boss_projectile=False,
+                        is_critical=is_critical,
+                        weapon_type=self.upgrades.current_weapon
+                    )
+
+                    # Особые эффекты оружия
+                    if self.upgrades.current_weapon == "homing" and len(targets) > i + 1:
+                        projectile.homing_target = targets[i + 1][0] if i + 1 < len(targets) else main_target
+                    elif self.upgrades.current_weapon == "lightning" and len(targets) > 1:
+                        # Для цепной молнии сохраняем список возможных целей
+                        projectile.chain_targets = [t[0] for t in targets[:3]]
+
+                    self.projectiles.append(projectile)
+
+                # Эффект выстрела
+                shoot_color = COLOR_GLOW if is_critical else weapon_stats["color"]
+                self.create_particles(self.player_x, self.player_y, shoot_color,
+                                      6 * weapon_stats["projectile_count"], 2, 1.0)
+
+                self.attack_timer = cooldown
+        else:
+            self.attack_timer -= 1
+
+    # === ОТРИСОВКА ===
+
+    def draw_alchemy_background(self):
+        """Рисование алхимического фона с узорами"""
+        self.screen.fill(COLOR_BG)
+
+        time = pygame.time.get_ticks() * 0.001
+        for i in range(20):
+            x = (math.sin(time + i * 0.5) * 0.5 + 0.5) * SCREEN_WIDTH
+            y = (math.cos(time * 0.7 + i * 0.3) * 0.5 + 0.5) * SCREEN_HEIGHT
+            radius = 3 + math.sin(time + i) * 2
+            alpha = 30 + math.sin(time * 2 + i) * 20
+            color = list(COLOR_GLOW)
+            color.append(int(alpha))
+            pygame.draw.circle(self.screen, color, (int(x), int(y)), int(radius))
+
+    def draw_player(self):
+        """Рисование алхимика"""
+        glow = 5 + math.sin(self.pulse * 0.1) * 3
+        pygame.draw.circle(self.screen, COLOR_GLOW,
+                           (int(self.player_x), int(self.player_y)),
+                           int(20 + glow), 3)
+
+        pygame.draw.circle(self.screen, COLOR_PLAYER,
+                           (int(self.player_x), int(self.player_y)), 20)
+
+        weapon_color = WEAPON_TYPES[self.upgrades.current_weapon]["color"]
+        symbol = self.small_font.render("Ψ", True, weapon_color)
+        self.screen.blit(symbol,
+                         (self.player_x - symbol.get_width() // 2,
+                          self.player_y - symbol.get_height() // 2))
+
+        self.draw_health_bar(self.player_x - 30, self.player_y - 35,
+                             self.player_health, self.player_max_health,
+                             60, 6, COLOR_PLAYER_HP)
+
+    def draw_enemy(self, enemy: Enemy):
+        """Рисование существа"""
+        pygame.draw.circle(self.screen, enemy.color,
+                           (int(enemy.x), int(enemy.y)),
+                           enemy.size // 2 + 2)
+
+        darker_color = tuple(max(0, c - 40) for c in enemy.color)
+        pygame.draw.circle(self.screen, darker_color,
+                           (int(enemy.x), int(enemy.y)), enemy.size // 2)
+
+        symbol = self.small_font.render("•" if enemy.enemy_type == "normal" else
+                                        "»" if enemy.enemy_type == "fast" else "■",
+                                        True, COLOR_TEXT)
+        self.screen.blit(symbol,
+                         (enemy.x - symbol.get_width() // 2,
+                          enemy.y - symbol.get_height() // 2))
+
+        if enemy.enemy_type == "tank":
+            self.draw_health_bar(enemy.x - enemy.size // 2, enemy.y - enemy.size // 2 - 8,
+                                 enemy.health, enemy.max_health,
+                                 enemy.size, 4, enemy.color)
+
+    def draw_boss(self):
+        """Рисование титана"""
+        if not self.boss:
+            return
+
+        pulse = math.sin(self.pulse * 0.05) * 5 + 10
+        pygame.draw.circle(self.screen, self.boss.color,
+                           (int(self.boss.x), int(self.boss.y)),
+                           self.boss.size // 2 + int(pulse), 3)
+
+        darker_color = tuple(max(0, c - 40) for c in self.boss.color)
+        pygame.draw.circle(self.screen, darker_color,
+                           (int(self.boss.x), int(self.boss.y)), self.boss.size // 2)
+
+        pygame.draw.circle(self.screen, self.boss.color,
+                           (int(self.boss.x), int(self.boss.y)), self.boss.size // 3)
+
+        name_text = self.font.render(self.boss.name, True, self.boss.color)
+        desc_text = self.small_font.render(self.boss.description, True, COLOR_TEXT)
+
+        self.screen.blit(name_text,
+                         (self.boss.x - name_text.get_width() // 2,
+                          self.boss.y - self.boss.size // 2 - 40))
+        self.screen.blit(desc_text,
+                         (self.boss.x - desc_text.get_width() // 2,
+                          self.boss.y - self.boss.size // 2 - 15))
+
+        self.draw_health_bar(SCREEN_WIDTH // 2 - 200, 40,
+                             self.boss.health, self.boss.max_health,
+                             400, 20, self.boss.color, show_text=True)
+
+    def draw_drop_item(self, item: DropItem):
+        """Рисование выпавшего предмета"""
+        pulse = math.sin(self.pulse * 0.08) * 8 + 20
+        pygame.draw.circle(self.screen, item.color,
+                           (int(item.x), int(item.y)), int(pulse), 3)
+
+        darker_color = tuple(max(0, c - 40) for c in item.color)
+        pygame.draw.circle(self.screen, darker_color,
+                           (int(item.x), int(item.y)), 15)
+
+        symbol = self.font.render(item.symbol, True, COLOR_TEXT)
+        self.screen.blit(symbol,
+                         (item.x - symbol.get_width() // 2,
+                          item.y - symbol.get_height() // 2))
+
+        dist_to_player = math.hypot(item.x - self.player_x, item.y - self.player_y)
+        if dist_to_player < 100:
+            name_text = self.small_font.render(item.name, True, item.color)
+            desc_text = self.small_font.render(item.description, True, COLOR_TEXT)
+
+            self.screen.blit(name_text,
+                             (item.x - name_text.get_width() // 2,
+                              item.y - 40))
+            self.screen.blit(desc_text,
+                             (item.x - desc_text.get_width() // 2,
+                              item.y - 20))
+
+    def draw_projectile(self, projectile: Projectile):
+        """Рисование магического снаряда"""
+        weapon_stats = self.upgrades.get_weapon_stats(projectile.weapon_type)
+        color = COLOR_GLOW if projectile.is_critical else (
+            COLOR_BOSS if projectile.is_boss_projectile else weapon_stats["color"]
+        )
+        size = 12 if projectile.is_critical else (8 if projectile.is_boss_projectile else 6)
+
+        # Особые эффекты оружия
+        if projectile.weapon_type == "lightning" and projectile.chain_targets:
+            # Молния с эффектом электричества
+            size = 8
+            for i in range(3):
+                offset = random.uniform(-3, 3)
+                pygame.draw.line(self.screen, (100, 200, 255),
+                                 (int(projectile.x), int(projectile.y)),
+                                 (int(projectile.x + math.cos(projectile.angle) * 10 + offset),
+                                  int(projectile.y + math.sin(projectile.angle) * 10 + offset)), 2)
+
+        pygame.draw.circle(self.screen, color,
+                           (int(projectile.x), int(projectile.y)), size)
+
+        if projectile.is_critical:
+            trail_len = 20
+            for i in range(1, trail_len + 1):
+                alpha = 255 * (1 - i / trail_len)
+                trail_color = (*COLOR_GLOW[:3], int(alpha))
+                trail_surf = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+                pygame.draw.circle(trail_surf, trail_color, (size, size), size * (1 - i / trail_len))
+                self.screen.blit(trail_surf,
+                                 (projectile.x - size - math.cos(projectile.angle) * i * 2,
+                                  projectile.y - size - math.sin(projectile.angle) * i * 2))
+
+    def draw_particles(self):
+        """Рисование системы частиц"""
+        for x, y, color, angle, speed, lifetime in self.particles:
+            alpha = min(255, lifetime * 3)
+            particle_color = (*color[:3], int(alpha))
+            size = max(1, int(speed * 2))
+
+            particle_surf = pygame.Surface((size * 2, size * 2), pygame.SRCALPHA)
+            pygame.draw.circle(particle_surf, particle_color, (size, size), size)
+            self.screen.blit(particle_surf, (int(x) - size, int(y) - size))
+
+    def draw_floating_texts(self):
+        """Рисование всплывающих текстов"""
+        for text, x, y, lifetime, color in self.floating_texts:
+            alpha = min(255, lifetime * 3)
+            text_surface = self.small_font.render(text, True, color)
+            text_surface.set_alpha(alpha)
+            self.screen.blit(text_surface, (int(x) - text_surface.get_width() // 2, int(y)))
+
+    def draw_health_bar(self, x, y, current, max_val, width, height, color, show_text=False):
+        """Рисование полоски здоровья"""
+        pygame.draw.rect(self.screen, COLOR_BOSS_HP_BG, (x, y, width, height))
+
+        fill_width = int((current / max_val) * width) if max_val > 0 else 0
+        pygame.draw.rect(self.screen, color, (x, y, fill_width, height))
+
+        pygame.draw.rect(self.screen, COLOR_TEXT, (x, y, width, height), 2)
+
+        if show_text and max_val > 0:
+            health_text = self.small_font.render(f"{current}/{max_val}", True, COLOR_TEXT)
+            text_x = x + (width - health_text.get_width()) // 2
+            text_y = y + (height - health_text.get_height()) // 2
+            self.screen.blit(health_text, (text_x, text_y))
+
+    def draw_hud(self):
+        """Рисование интерфейса"""
+        essence_text = self.hud_font.render(f"Эссенция: {self.score}", True, COLOR_UPGRADE)
+        self.screen.blit(essence_text, (20, 20))
+
+        wave_text = self.hud_font.render(f"Волна: {self.wave}", True, COLOR_TEXT_GLOW)
+        self.screen.blit(wave_text, (20, 60))
+
+        stats = [
+            f"Существа: {self.enemies_killed}",
+            f"Титаны: {self.boss_defeated}",
+            f"Урон: {self.total_damage}",
+            f"До титана: {BOSS_WAVE_INTERVAL - (self.wave % BOSS_WAVE_INTERVAL)}"
+        ]
+
+        for i, stat in enumerate(stats):
+            stat_text = self.small_font.render(stat, True, COLOR_TEXT)
+            self.screen.blit(stat_text, (20, 100 + i * 25))
+
+        upgrades_text = self.hud_font.render("АРКАНЫ:", True, COLOR_GLOW)
+        self.screen.blit(upgrades_text, (SCREEN_WIDTH - 200, 20))
+
+        stats = self.upgrades.get_stats()
+        y_pos = 60
+        for key, value in stats.items():
+            upgrade_text = self.small_font.render(value, True, COLOR_TEXT)
+            self.screen.blit(upgrade_text, (SCREEN_WIDTH - 200, y_pos))
+            y_pos += 22
+
+        # Сообщение
+        if self.message_timer > 0:
+            alpha = min(255, self.message_timer * 2)
+            msg_surface = self.font.render(self.message_text, True, self.message_color)
+            msg_surface.set_alpha(alpha)
+
+            bg_rect = pygame.Rect(
+                SCREEN_WIDTH // 2 - msg_surface.get_width() // 2 - 20,
+                SCREEN_HEIGHT - 120,
+                msg_surface.get_width() + 40,
+                msg_surface.get_height() + 20
+            )
+
+            bg_surface = pygame.Surface((bg_rect.width, bg_rect.height), pygame.SRCALPHA)
+            bg_surface.fill((*COLOR_BG[:3], 150))
+            pygame.draw.rect(bg_surface, COLOR_GLOW, bg_surface.get_rect(), 2)
+            self.screen.blit(bg_surface, bg_rect)
+
+            self.screen.blit(msg_surface,
+                             (SCREEN_WIDTH // 2 - msg_surface.get_width() // 2,
+                              SCREEN_HEIGHT - 110))
+
+            self.message_timer -= 1
+
+        # Управление
+        controls = self.small_font.render("WASD: Движение | T: Магазин | ESC: Меню", True, COLOR_TEXT)
+        self.screen.blit(controls, (SCREEN_WIDTH // 2 - controls.get_width() // 2, SCREEN_HEIGHT - 40))
+
+        # Текущее оружие
+        weapon = WEAPON_TYPES[self.upgrades.current_weapon]
+        weapon_text = self.small_font.render(f"Оружие: {weapon['name']}", True, weapon["color"])
+        self.screen.blit(weapon_text, (SCREEN_WIDTH - weapon_text.get_width() - 20, SCREEN_HEIGHT - 40))
+
+    def draw_menu(self):
+        """Рисование главного меню"""
+        self.draw_alchemy_background()
+
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill(COLOR_MENU_BG)
+        self.screen.blit(overlay, (0, 0))
+
+        glow = math.sin(self.menu_glow * 0.05) * 30 + 100
+        title_color = (min(255, COLOR_GLOW[0] + glow // 3),
+                       min(255, COLOR_GLOW[1] + glow // 4),
+                       min(255, COLOR_GLOW[2] + glow // 2))
+
+        title = self.title_font.render("ALCHEMICAL SURVIVORS", True, title_color)
+        subtitle = self.font.render("Торговец • Оружие • Титаны", True, COLOR_TEXT_GLOW)
+
+        self.screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 80))
+        self.screen.blit(subtitle, (SCREEN_WIDTH // 2 - subtitle.get_width() // 2, 160))
+
+        buttons = []
+        button_data = [
+            ("НАЧАТЬ РИТУАЛ", 250, COLOR_GREEN, "play"),
+            ("АРХИВ ДОСТИЖЕНИЙ", 350, COLOR_BLUE, "leaderboard"),
+            ("ПОКИНУТЬ ЛАБОРАТОРИЮ", 450, COLOR_RED, "exit")
+        ]
+
+        mouse_pos = pygame.mouse.get_pos()
+
+        for text, y, base_color, action in button_data:
+            rect = pygame.Rect(SCREEN_WIDTH // 2 - 200, y, 400, 60)
+            is_hover = rect.collidepoint(mouse_pos)
+            color = COLOR_BUTTON_HOVER if is_hover else COLOR_BUTTON
+
+            pygame.draw.rect(self.screen, color, rect, border_radius=10)
+            pygame.draw.rect(self.screen, base_color, rect, 3, border_radius=10)
+
+            if is_hover:
+                pygame.draw.rect(self.screen, COLOR_GLOW, rect, 5, border_radius=10)
+
+            button_text = self.font.render(text, True, COLOR_TEXT)
+            self.screen.blit(button_text,
+                             (SCREEN_WIDTH // 2 - button_text.get_width() // 2, y + 15))
+
+            buttons.append((rect, action))
+
+        return buttons
+
+    def draw_leaderboard(self):
+        """Рисование таблицы достижений"""
+        self.draw_alchemy_background()
+
+        title = self.title_font.render("АРХИВ ВЕЛИКИХ АЛХИМИКОВ", True, COLOR_UPGRADE)
+        self.screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 40))
+
+        headers = ["Алхимик", "Эссенция", "Волна", "Существа", "Титаны", "Арканы", "Оружия"]
+        x_positions = [50, 150, 250, 320, 390, 460, 530]
+
+        for i, header in enumerate(headers):
+            header_text = self.font.render(header, True, COLOR_GLOW)
+            self.screen.blit(header_text, (x_positions[i], 140))
+
+        records = self.get_top_records(10)
+        for idx, record in enumerate(records):
+            name, score, kills, bosses, arcana, weapons, wave, date = record
+            y_pos = 190 + idx * 40
+
+            if idx % 2 == 0:
+                row_bg = pygame.Rect(30, y_pos - 5, SCREEN_WIDTH - 60, 35)
+                pygame.draw.rect(self.screen, (*COLOR_BG[:3], 100), row_bg)
+
+            display_name = name if len(name) <= 12 else name[:10] + ".."
+
+            texts = [display_name, str(score), str(wave), str(kills), str(bosses), str(arcana), str(weapons)]
+
+            for i, text in enumerate(texts):
+                color = COLOR_UPGRADE if i == 1 else COLOR_TEXT
+                record_text = self.small_font.render(text, True, color)
+                self.screen.blit(record_text, (x_positions[i], y_pos))
+
+        back_rect = pygame.Rect(SCREEN_WIDTH // 2 - 100, 650, 200, 50)
+        mouse_pos = pygame.mouse.get_pos()
+        is_hover = back_rect.collidepoint(mouse_pos)
+        color = COLOR_BUTTON_HOVER if is_hover else COLOR_BUTTON
+
+        pygame.draw.rect(self.screen, color, back_rect, border_radius=8)
+        pygame.draw.rect(self.screen, COLOR_TEXT, back_rect, 3, border_radius=8)
+
+        back_text = self.font.render("НАЗАД", True, COLOR_TEXT)
+        self.screen.blit(back_text,
+                         (SCREEN_WIDTH // 2 - back_text.get_width() // 2, 660))
+
+        return back_rect
+
+    def draw_game_over(self):
+        """Рисование экрана завершения"""
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 200))
+        self.screen.blit(overlay, (0, 0))
+
+        title = self.title_font.render("РИТУАЛ ПРЕРВАН", True, COLOR_RED)
+        subtitle = self.font.render("Эссенция рассеялась в эфире...", True, COLOR_TEXT)
+
+        self.screen.blit(title, (SCREEN_WIDTH // 2 - title.get_width() // 2, 100))
+        self.screen.blit(subtitle, (SCREEN_WIDTH // 2 - subtitle.get_width() // 2, 180))
+
+        stats = [
+            f"Собрано эссенции: {self.score}",
+            f"Достигнута волна: {self.wave}",
+            f"Повержено существ: {self.enemies_killed}",
+            f"Уничтожено титанов: {self.boss_defeated}",
+            f"Общий урон: {self.total_damage}",
+            f"Освоено арканов: {sum([self.upgrades.speed_level, self.upgrades.damage_level, self.upgrades.health_level, self.upgrades.critical_level])}",
+            f"Открыто оружия: {len(self.upgrades.unlocked_weapons)}",
+            "",
+            "Введите имя для архива:"
+        ]
+
+        for i, stat in enumerate(stats):
+            stat_text = self.font.render(stat, True, COLOR_TEXT)
+            self.screen.blit(stat_text,
+                             (SCREEN_WIDTH // 2 - stat_text.get_width() // 2, 240 + i * 40))
+
+        input_rect = pygame.Rect(SCREEN_WIDTH // 2 - 200, 600, 400, 50)
+        pygame.draw.rect(self.screen, COLOR_BUTTON, input_rect, border_radius=5)
+        border_color = COLOR_GLOW if self.input_active else COLOR_TEXT
+        pygame.draw.rect(self.screen, border_color, input_rect, 3, border_radius=5)
+
+        name_text = self.font.render(self.player_name, True, COLOR_TEXT)
+        self.screen.blit(name_text, (input_rect.x + 10, input_rect.y + 10))
+
+        save_rect = pygame.Rect(SCREEN_WIDTH // 2 - 150, 680, 300, 60)
+        pygame.draw.rect(self.screen, COLOR_BUTTON, save_rect, border_radius=8)
+        pygame.draw.rect(self.screen, COLOR_GREEN, save_rect, 3, border_radius=8)
+
+        save_text = self.font.render("СОХРАНИТЬ В АРХИВ", True, COLOR_TEXT)
+        self.screen.blit(save_text,
+                         (SCREEN_WIDTH // 2 - save_text.get_width() // 2, 695))
+
+        return input_rect, save_rect
+
+    def reset_game(self):
+        """Сброс игры для нового ритуала"""
+        self.score = 0
+        self.player_x = SCREEN_WIDTH // 2
+        self.player_y = SCREEN_HEIGHT // 2
+        self.player_health = 100
+        self.player_max_health = 100
+        self.enemies.clear()
+        self.boss = None
+        self.drop_items.clear()
+        self.projectiles.clear()
+        self.particles.clear()
+        self.floating_texts.clear()
+        self.attack_timer = 0
+        self.wave = 1
+        self.enemies_killed = 0
+        self.boss_defeated = 0
+        self.total_damage = 0
+        self.upgrades = PlayerUpgrades()
+        self.merchant = Merchant()
+        self.player_name = "Алхимик"
+        self.input_active = False
+        self.game_state = "playing"
+        self.spawn_wave(is_boss_wave=False)
+
+    def run(self):
+        """Главный игровой цикл"""
+        running = True
+
+        while running:
+            self.pulse += 1
+            self.menu_glow += 1
+            if self.screen_shake > 0:
+                self.screen_shake -= 1
+
+            # Обработка событий
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+
+                elif event.type == pygame.KEYDOWN:
+                    if self.game_state == "game_over" and self.input_active:
+                        if event.key == pygame.K_RETURN:
+                            self.input_active = False
+                        elif event.key == pygame.K_BACKSPACE:
+                            self.player_name = self.player_name[:-1]
+                        elif len(self.player_name) < 20 and event.unicode.isprintable():
+                            self.player_name += event.unicode
+
+                    elif event.key == pygame.K_ESCAPE:
+                        if self.game_state == "playing":
+                            self.game_state = "menu"
+                        elif self.game_state == "leaderboard":
+                            self.game_state = "menu"
+                        elif self.game_state == "shop":
+                            self.merchant.active = False
+                            self.game_state = "playing"
+
+                elif event.type == pygame.MOUSEBUTTONDOWN:
+                    mouse_pos = pygame.mouse.get_pos()
+
+                    if self.game_state == "menu":
+                        buttons = self.draw_menu()
+                        for rect, action in buttons:
+                            if rect.collidepoint(mouse_pos):
+                                if action == "play":
+                                    self.reset_game()
+                                elif action == "leaderboard":
+                                    self.game_state = "leaderboard"
+                                elif action == "exit":
+                                    running = False
+
+                    elif self.game_state == "leaderboard":
+                        back_rect = self.draw_leaderboard()
+                        if back_rect.collidepoint(mouse_pos):
+                            self.game_state = "menu"
+
+                    elif self.game_state == "shop":
+                        # Обработка покупок в магазине
+                        continue_rect = self.merchant.draw(self.screen, self.font, self.small_font, self.score)
+
+                        if continue_rect and continue_rect.collidepoint(mouse_pos):
+                            self.merchant.active = False
+                            self.game_state = "playing"
+                            # Спавним босса после закрытия магазина
+                            self.spawn_boss()
+
+                        # Проверка покупок товаров
+                        for item in self.merchant.items:
+                            if "buy_rect" in item and item["buy_rect"].collidepoint(mouse_pos):
+                                if self.score >= item["cost"]:
+                                    self.score -= item["cost"]
+
+                                    if item["type"] == "heal":
+                                        self.player_health = min(self.player_health + 50, self.player_max_health)
+                                        self.show_message(f"Куплено: {item['name']}", COLOR_HEAL)
+                                        self.create_floating_text("+50HP", self.player_x, self.player_y, COLOR_HEAL)
+
+                                    elif item["type"] == "weapon":
+                                        if self.upgrades.unlock_weapon(item["effect"]):
+                                            self.upgrades.current_weapon = item["effect"]
+                                            self.show_message(f"Куплено новое оружие: {item['name']}!", COLOR_WEAPON)
+                                        else:
+                                            self.upgrades.upgrade_weapon(item["effect"])
+                                            self.show_message(f"Улучшено оружие: {item['name']}!", COLOR_WEAPON)
+
+                                    elif item["type"] == "upgrade":
+                                        message = self.upgrades.apply_upgrade(item["effect"])
+                                        self.show_message(f"Куплено: {item['name']}", COLOR_UPGRADE)
+
+                                    # Обновляем магазин
+                                    self.merchant.generate_items()
+
+                    elif self.game_state == "game_over":
+                        input_rect, save_rect = self.draw_game_over()
+
+                        if input_rect.collidepoint(mouse_pos):
+                            self.input_active = True
+                        else:
+                            self.input_active = False
+
+                        if save_rect.collidepoint(mouse_pos):
+                            self.save_record()
+                            self.game_state = "menu"
+
+            # Обновление игры
+            if self.game_state == "playing":
+                self.handle_input()
+                self.auto_attack()
+                self.update_enemies()
+                self.update_boss()
+                self.update_drop_items()
+                self.update_projectiles()
+                self.update_particles()
+                self.update_floating_texts()
+
+                # Проверка окончания волны
+                if len(self.enemies) == 0 and self.boss is None:
+                    self.wave += 1
+                    is_boss_wave = (self.wave % BOSS_WAVE_INTERVAL == 0)
+                    self.spawn_wave(is_boss_wave=is_boss_wave)
+
+            # Отрисовка
+            self.draw_alchemy_background()
+
+            if self.game_state == "menu":
+                self.draw_menu()
+
+            elif self.game_state == "leaderboard":
+                self.draw_leaderboard()
+
+            elif self.game_state == "playing":
+                shake_x = random.randint(-self.screen_shake, self.screen_shake) if self.screen_shake > 0 else 0
+                shake_y = random.randint(-self.screen_shake, self.screen_shake) if self.screen_shake > 0 else 0
+
+                for enemy in self.enemies:
+                    self.draw_enemy(enemy)
+
+                self.draw_boss()
+
+                for item in self.drop_items:
+                    self.draw_drop_item(item)
+
+                for projectile in self.projectiles:
+                    self.draw_projectile(projectile)
+
+                self.draw_particles()
+                self.draw_floating_texts()
+                self.draw_player()
+                self.draw_hud()
+
+            elif self.game_state == "shop":
+                # Рисуем игру на фоне
+                for enemy in self.enemies:
+                    self.draw_enemy(enemy)
+
+                for item in self.drop_items:
+                    self.draw_drop_item(item)
+
+                for projectile in self.projectiles:
+                    self.draw_projectile(projectile)
+
+                self.draw_particles()
+                self.draw_floating_texts()
+                self.draw_player()
+                self.draw_hud()
+
+                # Поверх - магазин
+                self.merchant.draw(self.screen, self.font, self.small_font, self.score)
+
+            elif self.game_state == "game_over":
+                for enemy in self.enemies:
+                    self.draw_enemy(enemy)
+
+                self.draw_boss()
+
+                for projectile in self.projectiles:
+                    self.draw_projectile(projectile)
+
+                self.draw_particles()
+                self.draw_player()
+                self.draw_hud()
+
+                self.draw_game_over()
+
+            pygame.display.flip()
+            self.clock.tick(FPS)
+
+        self.conn.close()
+        pygame.quit()
+        sys.exit()
+
+
+# Запуск игры
+if __name__ == "__main__":
+    game = Game()
+    game.run()
